@@ -1,0 +1,13 @@
+defaults:
+  - base
+  - dataset: dvm
+  - model: stage1
+  - _self_
+
+smoke: false
+
+ckpt: null
+src: random
+limit_batches: null
+resume: null
+cache_name: null

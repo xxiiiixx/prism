@@ -1,0 +1,21 @@
+d_model: 512
+projection_dim: 128
+num_heads: 8
+num_layers: 4
+
+lr: 3e-4
+weight_decay: 1.5e-6
+# 官方 TIP：warmup 10 epoch，余弦退火到 max_epochs
+warmup_epochs: 10
+
+# 早停：监控 val/nca，patience 50（官方 evaluate.py 用 min_delta 0.0002）
+patience: 50
+min_delta: 0.0001
+
+ema_decay: 0.995
+tau: 0.1
+nca_weight: 0.5
+queue_size: 4096
+
+con_embedder_kind: plr
+pretrained_image: true

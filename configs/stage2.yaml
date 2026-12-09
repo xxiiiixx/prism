@@ -1,0 +1,26 @@
+defaults:
+  - base
+  - dataset: dvm
+  - _self_
+
+hydra:
+  run:
+    dir: ${root}/runs/stage2/${exp_name}_${now:%Y%m%d_%H%M%S}
+
+# Stage 1 权重与缓存
+stage1_ckpt: ${root}/runs/stage1/dvm_plr_20261203_171626/checkpoints/best_e482.ckpt
+cache_name: dvm_plr_e482
+
+stage2:
+  k: 5
+  topk: 50
+  tau: 0.5
+  lr: 3e-4
+  dropout: 0.1
+  rerank_weight: 0.05
+  warmup_epochs: 10
+  max_epochs: 100
+  patience: 10
+  val_batches: null
+
+smoke: false

@@ -1,0 +1,25 @@
+defaults:
+  - override hydra/job_logging: disabled
+  - _self_
+
+# 全局
+seed: 2022
+root: /backup01/caiwang/prism
+exp_name: dvm_plr
+
+# Hydra 运行目录：每次实验独立成 runs/<任务>/<名字>_<时间戳>/
+hydra:
+  run:
+    dir: ${root}/runs/stage1/${exp_name}_${now:%Y%m%d_%H%M%S}
+  job:
+    chdir: false
+  output_subdir: .hydra
+
+trainer:
+  max_epochs: 500
+  accelerator: gpu
+  devices: 1
+  # 官方 TIP 未显式设置 precision（Lightning 默认 32）；这里保持 32 对齐，
+  # 需要加速时命令行覆盖 trainer.precision=16-mixed
+  precision: 32
+  log_every_n_steps: 100

@@ -1,0 +1,15 @@
+name: dvm
+root: ${root}/data/dvm
+image_size: 128
+batch_size: 256
+num_workers: 10
+
+# 数据增强 / 缺失机制
+# PRISM Stage 1 用 0.0（不用 view2 增强、不做随机替换）；
+# 复现原版 TIP 基准时改回官方值：augmentation_rate=0.95, replace_random_rate=0.3
+augmentation_rate: 0.0
+corruption_rate: 0.3
+replace_special_rate: 0.5
+replace_random_rate: 0.0
+use_dynamic_mask: true
+val_mask: val_mcar_0.5
