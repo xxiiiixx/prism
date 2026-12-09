@@ -92,15 +92,16 @@ def test_aggregate_preserves_weight_mass_after_dropout():
     torch.testing.assert_close(pred_probs.sum(-1), torch.ones(2))
 
 
-def test_candidate_error_uses_probability_of_masked_category():
-    v_con = torch.zeros(2, 2, 1)
+def test_candidate_error_weights_masked_category_loss():
+    v_con = torch.tensor([[[0.8], [1.0]]] * 2)
     probs = torch.tensor([[[0.8, 0.2], [0.25, 0.75]]] * 2)
     truth_cat = torch.ones(2, 1, dtype=torch.long)
-    truth_con = torch.zeros(2, 1)
-    mask = torch.tensor([[True, False], [False, False]])
+    truth_con = torch.ones(2, 1)
+    mask = torch.tensor([[True, True], [False, False]])
 
     err = candidate_error(v_con, [probs], truth_cat, truth_con, mask, n_cat=1)
-    torch.testing.assert_close(err[0], -torch.tensor([0.2, 0.75]).log())
+    expected = torch.tensor([0.02, 0.0]) - 0.2 * torch.tensor([0.2, 0.75]).log()
+    torch.testing.assert_close(err[0], expected)
     torch.testing.assert_close(err[1], torch.zeros(2))
 
 

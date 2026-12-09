@@ -89,4 +89,4 @@ def candidate_error(v_con: torch.Tensor, v_probs: Sequence[torch.Tensor],
         nll = -true_prob.float().clamp_min(1e-8).log()
         err_cat = err_cat + nll * mask[:, j, None]
     err_cat = err_cat / mask[:, :n_cat].float().sum(-1, keepdim=True).clamp_min(1)
-    return err_con + err_cat
+    return err_con + 0.2 * err_cat
