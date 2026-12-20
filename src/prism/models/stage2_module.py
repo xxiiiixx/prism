@@ -54,32 +54,29 @@ class Stage2Module(L.LightningModule):
     def _ensure_index_device(self, device: torch.device) -> None:
         if self.index.spec.device == device:
             return
-        for name in ("spec", "image", "cat", "con", "entity", "topk"):
+        for name in ("spec", "image", "cat", "con", "entity"):
             t = getattr(self.index, name)
             if t is not None:
                 setattr(self.index, name, t.to(device))
         self.index.device = device
 
     def _retrieve(self, image_q: torch.Tensor, spec_q: torch.Tensor, batch: dict):
-        """返回 Top-K 的缓存下标与检索权重。"""
+        """返回 Top-K 的缓存下标与检索权重（训练/验证统一在线粗排）。"""
         self._ensure_index_device(spec_q.device)
         mask = batch["mask"]
         alpha = 1.0 - mask.float().mean(dim=1)
         q_tab = torch.cat([batch["masked_cat"].float(), batch["masked_con"]], dim=-1)
 
         topk = self.hparams.topk
-        if self.training and self.index is not None:
-            cached_topk = self.index.topk.shape[1]
-            if topk > cached_topk:
-                raise ValueError(f"stage2.topk={topk}，缓存每行只有 {cached_topk} 个候选")
-            cand = self.index.topk[batch["row_idx"], :topk]
-        else:
-            # 与建库一致：固定 0.5/0.5，不随缺失率变
-            sim = (0.5 * (spec_q @ self.index.spec.t())
-                   + 0.5 * (image_q @ self.index.image.t()))
-            block = batch["entity_id"][:, None] == self.index.entity[None, :]
-            sim = sim.masked_fill(block, float("-inf"))
-            cand = sim.topk(topk, dim=-1).indices
+        if topk > self.index.spec.shape[0] - 1:
+            raise ValueError(f"stage2.topk={topk}，Support 索引只有 {self.index.spec.shape[0]} 条")
+
+        # 与 Stage 1 一致：α·cos(spec) + (1-α)·cos(image)，并屏蔽同 entity
+        sim = (alpha[:, None] * (spec_q @ self.index.spec.t())
+               + (1.0 - alpha[:, None]) * (image_q @ self.index.image.t()))
+        block = batch["entity_id"][:, None] == self.index.entity[None, :]
+        sim = sim.masked_fill(block, float("-inf"))
+        cand = sim.topk(topk, dim=-1).indices
 
         k_spec = self.index.spec[cand]
         k_img = self.index.image[cand]

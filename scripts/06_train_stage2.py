@@ -83,7 +83,7 @@ def main(cfg: DictConfig) -> None:
                             batch_size=cfg.dataset.batch_size,
                             num_workers=0, pin_memory=True)
 
-    cache_path = Path(cfg.root) / "data" / "dvm" / "cache" / f"{cfg.cache_name}.pt"
+    cache_path = Path(cfg.root) / "data" / "dvm" / "cache" / f"{cfg.get('support_cache_name') or cfg.cache_name}.pt"
     model = Stage2Module(
         n_cat=len(meta["cat_cols"]),
         n_con=len(meta["con_cols"]),

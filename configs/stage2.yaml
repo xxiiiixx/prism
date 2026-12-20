@@ -10,6 +10,8 @@ hydra:
 # Stage 1 权重与缓存
 stage1_ckpt: ${root}/runs/stage1/dvm_plr_20261203_171626/checkpoints/best_e482.ckpt
 cache_name: dvm_plr_e482
+# Stage 2 读取的磁盘 Support 索引名（无 topk 下标，在线粗排用）
+support_cache_name: support_index
 
 stage2:
   k: 5

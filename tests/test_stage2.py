@@ -18,19 +18,13 @@ PROJ = 128
 def make_cache(path):
     g = torch.Generator().manual_seed(0)
     n = DB
-    topk = torch.stack([
-        torch.randperm(n - 1, generator=g)[:8] for _ in range(n)
-    ])
-    topk = torch.where(topk >= torch.arange(n)[:, None], topk + 1, topk)
     cache = {
         "image": torch.randn(n, PROJ, generator=g),
         "spec": torch.randn(n, PROJ, generator=g),
-        "pooled": torch.randn(n, 16, generator=g),
         "entity_id": torch.arange(n),
         "label": torch.randint(0, 10, (n,), generator=g),
         "cat": torch.randint(0, 2, (n, N_CAT), generator=g),
         "con": torch.randn(n, N_CON, generator=g),
-        "topk": topk,
     }
     torch.save(cache, path)
     return cache
@@ -180,22 +174,39 @@ def test_configured_warmup_then_cosine_decay():
 def test_retrieve_returns_valid_indices(tmp_path, topk):
     model = build_module(tmp_path, topk=topk)
     batch = make_batch()
+    batch["mask"][:, 0] = True
     image_q, spec_q = model._encode_query(batch)
     w, scores, cand, top_local = model._retrieve(image_q, spec_q, batch)
     assert scores.shape == cand.shape == (4, topk)
-    torch.testing.assert_close(cand, model.index.topk[batch["row_idx"], :topk])
     assert top_local.shape == (4, 5)
     assert top_local.min() >= 0 and top_local.max() < topk
     assert torch.allclose(w.sum(-1), torch.ones(4), atol=1e-5)
 
+    # 在线粗排：屏蔽同 entity，且训练/验证一致
+    assert model.index is not None
+    assert not (model.index.entity[cand] == batch["entity_id"][:, None]).any()
     model.eval()
     _, _, val_cand, _ = model._retrieve(image_q, spec_q, batch)
-    assert val_cand.shape == (4, topk)
+    torch.testing.assert_close(val_cand, cand)
 
 
-def test_train_retrieval_rejects_topk_above_cached_count(tmp_path):
-    model = build_module(tmp_path, topk=9)
+def test_train_retrieval_rejects_topk_above_support_size(tmp_path):
+    model = build_module(tmp_path, topk=DB)
     batch = make_batch()
     image_q, spec_q = model._encode_query(batch)
-    with pytest.raises(ValueError, match="topk=9.*8"):
+    with pytest.raises(ValueError, match=f"topk={DB}.*{DB}"):
         model._retrieve(image_q, spec_q, batch)
+
+
+def test_retrieve_uses_alpha_weighted_similarity(tmp_path):
+    model = build_module(tmp_path, topk=4)
+    batch = make_batch()
+    batch["mask"][:, :] = True
+    image_q, spec_q = model._encode_query(batch)
+    _, _, cand, _ = model._retrieve(image_q, spec_q, batch)
+    assert model.index is not None
+    alpha = 1.0 - batch["mask"].float().mean(dim=1)
+    sim = (alpha[:, None] * (spec_q @ model.index.spec.t())
+           + (1.0 - alpha[:, None]) * (image_q @ model.index.image.t()))
+    sim = sim.masked_fill(batch["entity_id"][:, None] == model.index.entity[None, :], float("-inf"))
+    torch.testing.assert_close(cand, sim.topk(4, dim=-1).indices)

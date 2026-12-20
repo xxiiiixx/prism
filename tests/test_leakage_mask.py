@@ -3,7 +3,7 @@
 import torch
 import torch.nn.functional as F
 
-from prism.models.retrieval.cache_builder import build_topk, build_cache
+from prism.models.retrieval.cache_builder import build_topk, build_cache, build_support_index
 
 
 def test_topk_never_contains_same_entity():
@@ -50,3 +50,11 @@ def test_build_cache_end_to_end(tmp_path):
     data = torch.load(path)
     assert data["topk"].shape == (8, 3)
     assert not (data["entity_id"][:, None] == data["entity_id"][data["topk"]]).any()
+
+    support_path = build_support_index(DummyCore(), batches, "cpu", tmp_path,
+                                       tables=(torch.zeros(8, 4, dtype=torch.long),
+                                               torch.zeros(8, 13)))
+    support = torch.load(support_path)
+    assert "topk" not in support
+    assert support["spec"].shape == (8, 16)
+    assert support["cat"].shape == (8, 4) and support["con"].shape == (8, 13)

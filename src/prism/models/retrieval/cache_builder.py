@@ -79,6 +79,29 @@ def build_topk(feats: torch.Tensor, entity: torch.Tensor,
 
 
 @torch.no_grad()
+def build_support_index(core, loader, device, out_dir: str | Path,
+                        name: str = "support_index", tables=None) -> Path:
+    """编码训练集为磁盘 Support 索引（无 topk 下标）。
+
+    输入: core, loader, device, 输出目录与表格张量
+    输出: 保存 spec/image/entity_id/label/cat/con 的 .pt 路径
+    """
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    encoded = encode_dataset(core, loader, device)
+    data = {
+        "spec": encoded["spec"],
+        "image": encoded["image"],
+        "entity_id": encoded["entity_id"],
+        "label": encoded["label"],
+    }
+    if tables is not None:
+        data["cat"], data["con"] = tables
+    path = out_dir / f"{name}.pt"
+    torch.save(data, path)
+    return path
+
+
 def build_cache(core, loader, device, out_dir: str | Path,
                 topk: int = 50, name: str = "cache",
                 tables=None) -> Path:
