@@ -9,6 +9,7 @@ from prism.models.fusion.delta_calibration import (
     DeltaCalibration,
     aggregate,
     apply_calibration,
+    build_calib_features,
 )
 from prism.models.retrieval.learned_reranker import candidate_error
 
@@ -22,15 +23,36 @@ def make_inputs(b=2):
     image_k = torch.randn(b, K, 128, generator=g)
     spec_q = torch.randn(b, 128, generator=g)
     spec_k = torch.randn(b, K, 128, generator=g)
-    return image_q, image_k, spec_q, spec_k
+    k_cat = torch.randint(0, 2, (b, K, N_CAT), generator=g)
+    k_con = torch.randn(b, K, N_CON, generator=g)
+    tab_feats = build_calib_features(k_cat, k_con, CARDS)
+    return image_q, image_k, spec_q, spec_k, tab_feats
 
 
 def test_output_shapes():
     model = DeltaCalibration(N_CON, CARDS)
     delta_con, directions, ratios = model(*make_inputs())
+    assert model.mlp[0].in_features == 378
     assert delta_con.shape == (2, K, N_CON)
     assert [d.shape for d in directions] == [(2, K, c) for c in CARDS]
     assert ratios.shape == (2, K, N_CAT)
+
+
+def test_build_calib_features_layout():
+    k_cat = torch.zeros(1, 4, 2, dtype=torch.long)
+    k_cat[0, 2, 0] = 1
+    k_con = torch.ones(1, 4, 1)
+    feats = build_calib_features(k_cat, k_con, [2, 3])
+    assert feats.shape == (1, 4, 12)
+    # 四块顺序：类别分布(5) + 当前候选 one-hot(5) + 连续归一化(1) + 连续原值(1)
+    # col0 的 4 个候选中 3 个为 0、1 个为 1；col1 全为 0
+    torch.testing.assert_close(feats[0, :, :5], torch.tensor([0.75, 0.25, 1., 0., 0.]).expand(4, 5))
+    torch.testing.assert_close(feats[0, :, 5:10], torch.tensor(
+        [[1., 0., 1., 0., 0.], [1., 0., 1., 0., 0.],
+         [0., 1., 1., 0., 0.], [1., 0., 1., 0., 0.]]))
+    # 全同连续值：归一化后为 0，原值保留
+    torch.testing.assert_close(feats[..., 10], torch.zeros(1, 4))
+    torch.testing.assert_close(feats[..., 11], torch.ones(1, 4))
 
 
 def test_initial_calibration_preserves_numeric_anchor_and_99_percent_of_cat_vote():
@@ -106,7 +128,7 @@ def test_candidate_error_weights_masked_category_loss():
 
 
 def test_msk_does_not_enter_calibration():
-    # 校准只接收 image/spec，不接收原始表格，缺失填充值不会进入
+    # 校准只接收 image/spec 与候选侧统计，不接收查询原始表格，缺失填充值不会进入
     model = DeltaCalibration(N_CON, CARDS).eval()
     a = model(*make_inputs())
     b = model(*make_inputs())

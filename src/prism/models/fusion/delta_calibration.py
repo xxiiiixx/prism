@@ -11,15 +11,17 @@ import torch.nn.functional as F
 
 
 class DeltaCalibration(nn.Module):
-    """输入查询与邻居的图像和表格差，输出数值偏移、类别转移方向和比例。"""
+    """输入查询与邻居的图像/表格差和候选统计特征，输出数值偏移、类别转移方向和比例。"""
 
     def __init__(self, n_con: int, cat_cards: Sequence[int],
                  hidden: int = 256, dropout: float = 0.1) -> None:
         super().__init__()
         self.n_con = n_con
         self.cat_cards = list(cat_cards)
+        # 候选侧特征：类别分布 + 当前候选 one-hot + 连续归一化 + 连续原值
+        tab_dim = 2 * sum(self.cat_cards) + 2 * n_con
         self.mlp = nn.Sequential(
-            nn.Linear(256, hidden), nn.ReLU(), nn.Dropout(dropout),
+            nn.Linear(256 + tab_dim, hidden), nn.ReLU(), nn.Dropout(dropout),
             nn.Linear(hidden, hidden), nn.ReLU(), nn.Dropout(dropout),
         )
         self.con_head = nn.Linear(hidden, n_con)
@@ -34,15 +36,38 @@ class DeltaCalibration(nn.Module):
         nn.init.constant_(self.transfer_head.bias, math.log(0.01 / 0.99))
 
     def forward(self, image_q: torch.Tensor, image_k: torch.Tensor,
-                spec_q: torch.Tensor, spec_k: torch.Tensor):
+                spec_q: torch.Tensor, spec_k: torch.Tensor,
+                tab_feats: torch.Tensor):
         delta_i = image_q[:, None, :] - image_k
         delta_t = spec_q[:, None, :] - spec_k
-        h = self.mlp(torch.cat([delta_i, delta_t], dim=-1))
+        h = self.mlp(torch.cat([delta_i, delta_t, tab_feats], dim=-1))
 
         delta_con = self.con_head(h)
         direction_logits = self.cat_head(h).split(self.cat_cards, dim=-1)
         transfer_ratios = self.transfer_head(h).float().sigmoid()
         return delta_con, direction_logits, transfer_ratios
+
+
+def build_calib_features(k_cat: torch.Tensor, k_con: torch.Tensor,
+                         cat_cards: Sequence[int]) -> torch.Tensor:
+    """拼校准器的候选侧特征：类别分布、当前候选 one-hot、连续归一化与原值。
+
+    输入: k_cat (B,K,n_cat)、k_con (B,K,n_con)
+    输出: (B,K,2*sum(card)+2*n_con)
+    """
+    # 步骤树:
+    #   1. 候选类别 one-hot，沿 K 求均值得到同一样本的类别分布
+    #   2. 连续值沿 K 做 z-score（全同值时为 0），原值一并保留
+    #   3. 拼接四块
+    onehot = torch.cat([
+        F.one_hot(k_cat[:, :, j], card).float()
+        for j, card in enumerate(cat_cards)
+    ], dim=-1)                                                   # (B,K,sum(card))
+    dist = onehot.mean(dim=1, keepdim=True).expand(-1, onehot.shape[1], -1)
+    mu = k_con.mean(dim=1, keepdim=True)
+    sd = k_con.std(dim=1, keepdim=True, unbiased=False).clamp_min(1e-5)
+    con_norm = (k_con - mu) / sd
+    return torch.cat([dist, onehot, con_norm, k_con], dim=-1)
 
 
 def apply_calibration(k_con: torch.Tensor, k_cat: torch.Tensor,

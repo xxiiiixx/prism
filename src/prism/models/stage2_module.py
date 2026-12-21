@@ -12,6 +12,7 @@ from prism.models.fusion.delta_calibration import (
     DeltaCalibration,
     aggregate,
     apply_calibration,
+    build_calib_features,
 )
 from prism.models.retrieval.learned_reranker import (
     LearnedReranker, build_features, candidate_error,
@@ -98,8 +99,10 @@ class Stage2Module(L.LightningModule):
         w, scores, cand, top_local = self._retrieve(image_q, spec_q, batch)
 
         # 对全部候选做校准（reranker 的软监督也用它）
+        tab_feats = build_calib_features(
+            self.index.cat[cand], self.index.con[cand], self.cat_cards)
         delta_con, directions, ratios = self.calib(
-            image_q, self.index.image[cand], spec_q, self.index.spec[cand])
+            image_q, self.index.image[cand], spec_q, self.index.spec[cand], tab_feats)
         v_con_all, v_probs_all = apply_calibration(
             self.index.con[cand], self.index.cat[cand], delta_con, directions, ratios)
 
