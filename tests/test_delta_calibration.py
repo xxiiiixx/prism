@@ -55,6 +55,18 @@ def test_build_calib_features_layout():
     torch.testing.assert_close(feats[..., 11], torch.ones(1, 4))
 
 
+def test_normalization_zeroes_only_constant_candidate_columns():
+    k_cat = torch.zeros(1, 50, 1, dtype=torch.long)
+    k_con = torch.full((1, 50, N_CON), 0.7)
+    k_con[:, 25:, 1] = 1.7
+
+    feats = build_calib_features(k_cat, k_con, [2])
+    normalized, raw = feats[..., 4:].chunk(2, dim=-1)
+    assert torch.count_nonzero(normalized[..., 0]) == 0
+    torch.testing.assert_close(normalized[0, :, 1], torch.tensor([-1.] * 25 + [1.] * 25))
+    assert torch.equal(raw, k_con)
+
+
 def test_initial_calibration_preserves_numeric_anchor_and_99_percent_of_cat_vote():
     model = DeltaCalibration(N_CON, CARDS)
     k_con = torch.ones(2, K, N_CON)

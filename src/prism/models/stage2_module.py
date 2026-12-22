@@ -77,7 +77,7 @@ class Stage2Module(L.LightningModule):
                + (1.0 - alpha[:, None]) * (image_q @ self.index.image.t()))
         block = batch["entity_id"][:, None] == self.index.entity[None, :]
         sim = sim.masked_fill(block, float("-inf"))
-        cand = sim.topk(topk, dim=-1).indices
+        coarse_raw, cand = sim.topk(topk, dim=-1)
 
         k_spec = self.index.spec[cand]
         k_img = self.index.image[cand]
@@ -85,7 +85,7 @@ class Stage2Module(L.LightningModule):
         k_mask = torch.zeros_like(k_tab, dtype=torch.bool)
 
         feats = build_features(spec_q, image_q, q_tab, mask,
-                               k_spec, k_img, k_tab, k_mask, alpha,
+                               k_spec, k_img, k_tab, k_mask, alpha, coarse_raw,
                                cat_cards=self.cat_cards, n_cat=self.n_cat)
         scores = self.reranker(feats)                     # (B,K)
 
@@ -148,7 +148,7 @@ class Stage2Module(L.LightningModule):
                 log_probs, batch["x_cat"][missing, j], reduction="sum",
             )
         loss_cat = cat_loss_sum / cat_mask.sum().clamp_min(1)
-        loss = loss_con + 0.1 * loss_cat + self.hparams.rerank_weight * rerank_loss
+        loss = loss_con + 0.2 * loss_cat + self.hparams.rerank_weight * rerank_loss
 
         if getattr(self, "_trainer", None) is not None:
             metrics = {

@@ -1,0 +1,29 @@
+defaults:
+  - base
+  - dataset: dvm
+  - _self_
+
+exp_name: dvm_tip
+hydra:
+  run:
+    dir: ${root}/runs/tip/${exp_name}_${now:%Y%m%d_%H%M%S}
+
+dataset:
+  augmentation_rate: 0.95
+  corruption_rate: 0.3
+  replace_special_rate: 0.5
+  replace_random_rate: 0.0
+  use_dynamic_mask: false
+  test_mask: test_mcar_0.5
+
+tip:
+  dim: 512
+  layers: 4
+  projection_dim: 128
+  temperature: 0.1
+  lr: 0.0003
+  weight_decay: 0.0000015
+  warmup_epochs: 10
+  max_epochs: ${trainer.max_epochs}
+
+smoke: false

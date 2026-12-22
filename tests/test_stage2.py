@@ -102,7 +102,8 @@ def test_category_loss_averages_masked_cells(monkeypatch, tag):
 
     loss, _, _ = model._loss(batch, tag)
     expected_cat = -torch.tensor([0.8, 0.5, 0.25]).log().mean()
-    torch.testing.assert_close(loss, 0.1 * expected_cat + 0.05 * 2.0)
+    torch.testing.assert_close(loss, 0.2 * expected_cat + 0.05 * 2.0)
+    torch.testing.assert_close(metrics[f"{tag}/loss"], loss)
     torch.testing.assert_close(metrics[f"{tag}/cat"], expected_cat)
     if tag == "train":
         torch.testing.assert_close(metrics["train/acc"], torch.tensor(2 / 3))
@@ -198,15 +199,22 @@ def test_train_retrieval_rejects_topk_above_support_size(tmp_path):
         model._retrieve(image_q, spec_q, batch)
 
 
-def test_retrieve_uses_alpha_weighted_similarity(tmp_path):
-    model = build_module(tmp_path, topk=4)
-    batch = make_batch()
-    batch["mask"][:, :] = True
+def test_retrieve_and_initial_rerank_use_alpha_weighted_similarity(tmp_path):
+    model = build_module(tmp_path, topk=50).eval()
+    batch = make_batch(b=3)
+    batch["mask"][0, :] = True
+    batch["mask"][1, :14] = True
     image_q, spec_q = model._encode_query(batch)
-    _, _, cand, _ = model._retrieve(image_q, spec_q, batch)
+    _, scores, cand, top_local = model._retrieve(image_q, spec_q, batch)
     assert model.index is not None
     alpha = 1.0 - batch["mask"].float().mean(dim=1)
     sim = (alpha[:, None] * (spec_q @ model.index.spec.t())
            + (1.0 - alpha[:, None]) * (image_q @ model.index.image.t()))
     sim = sim.masked_fill(batch["entity_id"][:, None] == model.index.entity[None, :], float("-inf"))
-    torch.testing.assert_close(cand, sim.topk(4, dim=-1).indices)
+    coarse, expected_cand = sim.topk(50, dim=-1)
+    torch.testing.assert_close(cand, expected_cand)
+
+    # 初始网络修正量为零，每条查询只用自己的 50 个粗排分数做标准化。
+    expected = (coarse - coarse.mean(dim=1, keepdim=True)) / coarse.std(dim=1, keepdim=True)
+    torch.testing.assert_close(scores, expected)
+    torch.testing.assert_close(cand.gather(1, top_local), expected_cand[:, :5])

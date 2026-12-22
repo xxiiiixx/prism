@@ -64,9 +64,9 @@ def build_calib_features(k_cat: torch.Tensor, k_con: torch.Tensor,
         for j, card in enumerate(cat_cards)
     ], dim=-1)                                                   # (B,K,sum(card))
     dist = onehot.mean(dim=1, keepdim=True).expand(-1, onehot.shape[1], -1)
-    mu = k_con.mean(dim=1, keepdim=True)
-    sd = k_con.std(dim=1, keepdim=True, unbiased=False).clamp_min(1e-5)
-    con_norm = (k_con - mu) / sd
+    sd, mu = torch.std_mean(k_con, dim=1, keepdim=True, unbiased=False)
+    # 全同列直接归零，避免微小的均值舍入误差被分母放大。
+    con_norm = torch.where(sd == 0, 0.0, (k_con - mu) / sd.clamp_min(1e-5))
     return torch.cat([dist, onehot, con_norm, k_con], dim=-1)
 
 

@@ -20,7 +20,7 @@ class LearnedReranker(nn.Module):
             nn.Linear(hidden, hidden), nn.ReLU(),
             nn.Linear(hidden, 1),
         )
-        # 末层零初始化：初始 score = coarse，排序等于 Stage 1 的 Top-5
+        # 末层零初始化，让精排从当前查询的粗排顺序开始学习。
         nn.init.zeros_(self.mlp[-1].weight)
         nn.init.zeros_(self.mlp[-1].bias)
 
@@ -38,7 +38,7 @@ def build_features(q_spec: torch.Tensor, q_img: torch.Tensor,
                    q_tab: torch.Tensor, mask: torch.Tensor,
                    k_spec: torch.Tensor, k_img: torch.Tensor,
                    k_tab: torch.Tensor, k_mask: torch.Tensor,
-                   alpha: torch.Tensor, cat_cards=None,
+                   alpha: torch.Tensor, coarse_raw: torch.Tensor, cat_cards=None,
                    n_cat: int = 0) -> torch.Tensor:
     """拼每个 Query-候选对的 23 维特征。
 
@@ -47,8 +47,7 @@ def build_features(q_spec: torch.Tensor, q_img: torch.Tensor,
     cos_spec = torch.einsum("bd,bkd->bk", q_spec, k_spec)
     cos_img = torch.einsum("bd,bkd->bk", q_img, k_img)
 
-    # coarse 沿 K 维 z-score，和标准化后的 target 同尺度
-    coarse_raw = 0.5 * cos_spec + 0.5 * cos_img
+    # 复用入选候选的动态粗排分，每条查询沿 K 维单独标准化。
     c_mean = coarse_raw.mean(dim=1, keepdim=True)
     c_std = coarse_raw.std(dim=1, keepdim=True).clamp_min(1e-6)
     coarse = (coarse_raw - c_mean) / c_std

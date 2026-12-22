@@ -26,9 +26,10 @@ def _fine(q_tab, k_tab, q_mask, k_mask):
     q_img = torch.randn(b, D, generator=g)
     k_spec = torch.randn(b, k, D, generator=g)
     k_img = torch.randn(b, k, D, generator=g)
-    alpha = torch.ones(b)
+    alpha = 1.0 - q_mask.float().mean(dim=1)
+    coarse_raw = coarse_score(q_spec, q_img, k_spec, k_img, alpha)
     feats = build_features(q_spec, q_img, q_tab, q_mask,
-                           k_spec, k_img, k_tab, k_mask, alpha,
+                           k_spec, k_img, k_tab, k_mask, alpha, coarse_raw,
                            cat_cards=CARDS, n_cat=N_CAT)
     return feats[..., 3]
 
