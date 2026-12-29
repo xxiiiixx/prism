@@ -92,12 +92,12 @@ def apply_calibration(k_con: torch.Tensor, k_cat: torch.Tensor,
 
 def aggregate(w: torch.Tensor, v_con: torch.Tensor,
               v_probs: Sequence[torch.Tensor], dropout=None):
-    """用总和为 1 的邻居权重聚合连续值与类别概率。w (B,K)。"""
+    """按字段独立加权：权重 (B,k,F) 和入选值 → 连续预测与各列类别概率。"""
     if dropout is not None:
         kept = dropout(w)
-        # 全部丢弃时用原权重，保证该样本仍能聚合。
-        w = torch.where(kept.any(dim=-1, keepdim=True), kept, w)
-        w = w / w.sum(dim=-1, keepdim=True)
-    pred_con = torch.einsum("bk,bkc->bc", w, v_con)
-    pred_probs = [torch.einsum("bk,bkc->bc", w, probs) for probs in v_probs]
+        # 某字段的候选全部被丢弃时，仅该字段回退到原权重。
+        w = torch.where(kept.any(dim=1, keepdim=True), kept, w)
+        w = w / w.sum(dim=1, keepdim=True)
+    pred_con = (w[..., len(v_probs):] * v_con).sum(dim=1)
+    pred_probs = [(w[..., j:j + 1] * probs).sum(dim=1) for j, probs in enumerate(v_probs)]
     return pred_con, pred_probs

@@ -11,7 +11,7 @@ from prism.models.fusion.delta_calibration import (
     apply_calibration,
     build_calib_features,
 )
-from prism.models.retrieval.learned_reranker import candidate_error
+from prism.models.retrieval.learned_reranker import candidate_error, field_rerank_loss
 
 N_CAT, N_CON, K = 4, 13, 5
 CARDS = [22, 12, 3, 11]
@@ -103,7 +103,7 @@ def test_aggregate_probs_sum_to_one():
     k_con = torch.randn(2, K, N_CON)
     k_cat = torch.randint(0, 2, (2, K, N_CAT))
     v_con, v_probs = apply_calibration(k_con, k_cat, *model(*make_inputs()))
-    w = F.softmax(torch.randn(2, K), dim=-1)
+    w = F.softmax(torch.randn(2, K, N_CAT + N_CON), dim=1)
     pred_con, pred_probs = aggregate(w, v_con, v_probs)
     assert pred_con.shape == (2, N_CON)
     for probs in pred_probs:
@@ -111,32 +111,53 @@ def test_aggregate_probs_sum_to_one():
 
 
 def test_aggregate_preserves_weight_mass_after_dropout():
-    w = torch.tensor([[0.6, 0.4], [0.25, 0.75]])
+    w = torch.tensor([[[0.6, 0.2], [0.4, 0.8]], [[0.25, 0.25], [0.75, 0.75]]])
     v_con = torch.tensor([[[1.0], [2.0]], [[3.0], [4.0]]])
     probs = torch.tensor([[[0.9, 0.1], [0.3, 0.7]]] * 2)
-    keep = torch.tensor([[False, True], [False, False]])
+    keep = torch.tensor([[[False, True], [True, False]], [[False, False], [False, False]]])
 
     def drop(weights):
         return weights * keep / 0.5
 
     pred_con, (pred_probs,) = aggregate(w, v_con, [probs], dropout=drop)
-    torch.testing.assert_close(pred_con, torch.tensor([[2.0], [3.75]]))
+    torch.testing.assert_close(pred_con, torch.tensor([[1.0], [3.75]]))
     torch.testing.assert_close(pred_probs[0], probs[0, 1])
-    torch.testing.assert_close(pred_probs[1], w[1] @ probs[1])
+    torch.testing.assert_close(pred_probs[1], w[1, :, 0] @ probs[1])
     torch.testing.assert_close(pred_probs.sum(-1), torch.ones(2))
 
 
-def test_candidate_error_weights_masked_category_loss():
+def test_candidate_error_keeps_category_then_numeric_fields():
     v_con = torch.tensor([[[0.8], [1.0]]] * 2)
     probs = torch.tensor([[[0.8, 0.2], [0.25, 0.75]]] * 2)
     truth_cat = torch.ones(2, 1, dtype=torch.long)
     truth_con = torch.ones(2, 1)
-    mask = torch.tensor([[True, True], [False, False]])
+    err = candidate_error(v_con, [probs], truth_cat, truth_con)
+    torch.testing.assert_close(err[0, :, 0], -torch.tensor([0.2, 0.75]).log())
+    torch.testing.assert_close(err[0, :, 1], torch.tensor([0.02, 0.0]))
 
-    err = candidate_error(v_con, [probs], truth_cat, truth_con, mask, n_cat=1)
-    expected = torch.tensor([0.02, 0.0]) - 0.2 * torch.tensor([0.2, 0.75]).log()
-    torch.testing.assert_close(err[0], expected)
-    torch.testing.assert_close(err[1], torch.zeros(2))
+
+def test_rerank_skips_visible_and_tied_fields_and_detaches_targets():
+    # 类别、车长、里程、同误差座位数、可见列。
+    err = torch.tensor([[[0., 0., 1., .7, 1.], [.5, .5, .5, .7, 2.],
+                         [1., 1., 0., .7, 3.]]], requires_grad=True)
+    scores = torch.tensor([[[0., .8, -.6, 2., 1.], [0., .1, .2, 1., 1.],
+                            [0., -.9, .8, -1., 1.]]], requires_grad=True)
+    mask = torch.tensor([[True, True, True, True, False]])
+    loss = field_rerank_loss(scores, err, mask, n_cat=1)
+    torch.testing.assert_close(loss, torch.tensor((.02 + .08) / 2 + .2 * 2 / 3))
+    loss.backward()
+    assert err.grad is None
+    assert scores.grad is not None
+    assert (scores.grad.abs().sum(1) > 0).tolist() == [[True, True, True, False, False]]
+
+
+def test_no_rank_signal_returns_zero_and_finite_gradients():
+    for k in (1, 50):
+        scores = torch.randn(2, k, 3, requires_grad=True)
+        err = torch.full_like(scores, 0.7)
+        loss = field_rerank_loss(scores, err, torch.ones(2, 3, dtype=torch.bool), n_cat=1)
+        loss.backward()
+        assert loss.item() == 0 and scores.grad is not None and not scores.grad.any()
 
 
 def test_msk_does_not_enter_calibration():

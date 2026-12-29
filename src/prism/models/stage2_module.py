@@ -1,4 +1,4 @@
-"""Stage 2：检索 + ΔI/ΔT 校准 + 聚合（只训练 DeltaCalibration）。"""
+"""Stage 2：检索 + ΔI/ΔT 校准 + 聚合（训练逐字段精排器和校准器）。"""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from prism.models.fusion.delta_calibration import (
     build_calib_features,
 )
 from prism.models.retrieval.learned_reranker import (
-    LearnedReranker, build_features, candidate_error,
+    LearnedReranker, build_features, candidate_error, field_rerank_loss,
 )
 from prism.models.retrieval.index_manager import CacheIndex
 from prism.models.stage1_module import Stage1Module
@@ -38,7 +38,7 @@ class Stage2Module(L.LightningModule):
 
         self.index = CacheIndex(cache_path, load_pooled=False) if cache_path else None
         self.calib = DeltaCalibration(n_con, cat_cards, dropout=dropout)
-        self.reranker = LearnedReranker(in_dim=23, dropout=dropout)
+        self.reranker = LearnedReranker(n_fields=n_cat + n_con, in_dim=23, dropout=dropout)
         self.n_cat, self.n_con = n_cat, n_con
         self.cat_cards = list(cat_cards)
         self.drop = torch.nn.Dropout(dropout)
@@ -87,11 +87,11 @@ class Stage2Module(L.LightningModule):
         feats = build_features(spec_q, image_q, q_tab, mask,
                                k_spec, k_img, k_tab, k_mask, alpha, coarse_raw,
                                cat_cards=self.cat_cards, n_cat=self.n_cat)
-        scores = self.reranker(feats)                     # (B,K)
-
+        # 字段共享粗排候选，但只在各自的候选维上选车并分配权重。
+        scores = self.reranker(feats)                     # (B,K,F)
         k = min(self.hparams.k, scores.shape[1])
-        top_local = scores.topk(k, dim=-1).indices        # 候选内 0..K-1
-        w = F.softmax(scores.gather(1, top_local) / self.hparams.tau, dim=-1)
+        top_scores, top_local = scores.topk(k, dim=1)     # (B,k,F)
+        w = F.softmax(top_scores / self.hparams.tau, dim=1)
         return w, scores, cand, top_local
 
     def _impute(self, batch: dict):
@@ -106,19 +106,15 @@ class Stage2Module(L.LightningModule):
         v_con_all, v_probs_all = apply_calibration(
             self.index.con[cand], self.index.cat[cand], delta_con, directions, ratios)
 
-        # reranker 监督：各候选的软误差
-        err = candidate_error(
-            v_con_all, v_probs_all, batch["x_cat"], batch["x_con"],
-            batch["mask"], self.n_cat,
-        )
-        target = err.detach()
-        target = -(target - target.mean(dim=1, keepdim=True)) / target.std(dim=1, keepdim=True).clamp_min(1e-6)
-        rerank_loss = F.mse_loss(scores, target)
+        err = candidate_error(v_con_all, v_probs_all, batch["x_cat"], batch["x_con"])
+        rerank_loss = field_rerank_loss(scores, err, batch["mask"], self.n_cat)
 
-        # 主输出：取 top5
-        idx = top_local[..., None]
-        v_con = v_con_all.gather(1, idx.expand(-1, -1, self.n_con))
-        v_probs = [p.gather(1, idx.expand(-1, -1, p.shape[-1])) for p in v_probs_all]
+        # 掩码前段是类别列：同一类别列的所有概率必须取自同一辆候选车。
+        v_con = v_con_all.gather(1, top_local[..., self.n_cat:])
+        v_probs = [
+            p.gather(1, top_local[..., j:j + 1].expand(-1, -1, p.shape[-1]))
+            for j, p in enumerate(v_probs_all)
+        ]
         pred_con, pred_probs = aggregate(w, v_con, v_probs, dropout=self.drop)
         return pred_con, pred_probs, rerank_loss
 

@@ -78,10 +78,7 @@ def main(cfg: DictConfig) -> None:
         generator=torch.Generator().manual_seed(cfg.seed),
         worker_init_fn=seed_train_masker,
     )
-    # 验证集单进程，避免 train/val 同时占共享内存
-    val_loader = DataLoader(val_ds, shuffle=False,
-                            batch_size=cfg.dataset.batch_size,
-                            num_workers=0, pin_memory=True)
+    val_loader = DataLoader(val_ds, shuffle=False, **common)
 
     cache_path = Path(cfg.root) / "data" / "dvm" / "cache" / f"{cfg.get('support_cache_name') or cfg.cache_name}.pt"
     model = Stage2Module(

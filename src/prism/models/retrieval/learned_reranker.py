@@ -10,28 +10,28 @@ import torch.nn.functional as F
 
 
 class LearnedReranker(nn.Module):
-    """输入每个候选的 23 维特征，输出一个质量分数（越高越好）。"""
+    """每个候选共享 23 维输入，每个字段单独预测质量分。"""
 
-    def __init__(self, in_dim: int = 23, hidden: int = 128,
+    def __init__(self, n_fields: int, in_dim: int = 23, hidden: int = 128,
                  dropout: float = 0.1) -> None:
         super().__init__()
         self.mlp = nn.Sequential(
             nn.Linear(in_dim, hidden), nn.ReLU(), nn.Dropout(dropout),
             nn.Linear(hidden, hidden), nn.ReLU(),
-            nn.Linear(hidden, 1),
+            nn.Linear(hidden, n_fields),
         )
         # 末层零初始化，让精排从当前查询的粗排顺序开始学习。
         nn.init.zeros_(self.mlp[-1].weight)
         nn.init.zeros_(self.mlp[-1].bias)
 
     def forward(self, feats: torch.Tensor) -> torch.Tensor:
-        """feats (B, K, D) -> scores (B, K)。
+        """feats (B, K, D) -> scores (B, K, 字段数)，类别在前、连续在后。
 
         残差式：score = 标准化(coarse) + MLP(feats)。
         coarse 沿 K 维做 z-score，和标准化后的 target 同尺度。
         """
         # feats[..., 0] 已是 z-score 过的 coarse
-        return feats[..., 0] + self.mlp(feats).squeeze(-1)
+        return feats[..., :1] + self.mlp(feats)
 
 
 def build_features(q_spec: torch.Tensor, q_img: torch.Tensor,
@@ -49,7 +49,7 @@ def build_features(q_spec: torch.Tensor, q_img: torch.Tensor,
 
     # 复用入选候选的动态粗排分，每条查询沿 K 维单独标准化。
     c_mean = coarse_raw.mean(dim=1, keepdim=True)
-    c_std = coarse_raw.std(dim=1, keepdim=True).clamp_min(1e-6)
+    c_std = coarse_raw.std(dim=1, keepdim=True, unbiased=coarse_raw.size(1) > 1).clamp_min(1e-6)
     coarse = (coarse_raw - c_mean) / c_std
 
     obs = (~mask[:, None, :]) & (~k_mask)
@@ -72,20 +72,34 @@ def build_features(q_spec: torch.Tensor, q_img: torch.Tensor,
     return torch.cat([base, diff], dim=-1)       # (B,K,23)
 
 
+@torch.no_grad()
 def candidate_error(v_con: torch.Tensor, v_probs: Sequence[torch.Tensor],
-                    truth_cat: torch.Tensor, truth_con: torch.Tensor,
-                    mask: torch.Tensor, n_cat: int) -> torch.Tensor:
-    """输入各候选校准后的数值 (B,K,n_con) 和逐列概率 (B,K,card)，返回误差 (B,K)。"""
-    con_mask = mask[:, n_cat:].float()
-    target_con = truth_con[:, None, :].expand_as(v_con)
-    err_con = F.huber_loss(v_con, target_con, reduction="none", delta=1.0)
-    err_con = (err_con * con_mask[:, None, :]).sum(-1) / con_mask.sum(-1, keepdim=True).clamp_min(1)
-
-    err_cat = v_con.new_zeros(v_con.shape[:2])
+                    truth_cat: torch.Tensor, truth_con: torch.Tensor) -> torch.Tensor:
+    """校准值与真值 → 每个候选的逐列误差 (B,K,F)，顺序与缺失掩码一致。"""
+    errors = []
     for j, probs in enumerate(v_probs):
         target = truth_cat[:, j, None, None].expand(-1, probs.shape[1], 1)
-        true_prob = probs.gather(-1, target).squeeze(-1)
-        nll = -true_prob.float().clamp_min(1e-8).log()
-        err_cat = err_cat + nll * mask[:, j, None]
-    err_cat = err_cat / mask[:, :n_cat].float().sum(-1, keepdim=True).clamp_min(1)
-    return err_con + 0.2 * err_cat
+        true_prob = probs.gather(-1, target).float()
+        errors.append(-true_prob.clamp_min(1e-8).log())
+    target_con = truth_con[:, None, :].expand_as(v_con)
+    errors.append(F.huber_loss(v_con, target_con, reduction="none", delta=1.0))
+    return torch.cat(errors, dim=-1)
+
+
+def field_rerank_loss(scores: torch.Tensor, error: torch.Tensor,
+                      mask: torch.Tensor, n_cat: int) -> torch.Tensor:
+    """候选分数和误差 (B,K,F)、缺失掩码 (B,F) → 逐字段精排损失。
+
+    每条查询沿候选维标准化 → 排除可见和全同误差列 → 分类型平均。
+    """
+    error = error.detach().float()
+    std, mean = torch.std_mean(error, dim=1, keepdim=True, unbiased=error.size(1) > 1)
+    target = (mean - error) / std.clamp_min(1e-6)
+    valid = mask & (std.squeeze(1) > 0)
+    field_loss = (scores - target).square().mean(dim=1)
+
+    def average(columns: slice) -> torch.Tensor:
+        keep = valid[:, columns]
+        return field_loss[:, columns].masked_fill(~keep, 0).sum() / keep.sum().clamp_min(1)
+
+    return average(slice(n_cat, None)) + 0.2 * average(slice(n_cat))

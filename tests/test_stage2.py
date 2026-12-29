@@ -76,6 +76,10 @@ def test_training_step_backprops(tmp_path):
     loss = model.training_step(batch, 0)
     assert torch.isfinite(loss)
     loss.backward()
+    grad = model.reranker.mlp[-1].weight.grad
+    assert isinstance(grad, torch.Tensor)
+    assert grad[5].abs().sum() > 0
+    assert not grad[~batch["mask"][0]].any()
     assert model.calib.mlp[0].weight.grad is not None
     assert model.calib.cat_head.weight.grad.abs().sum() > 0
     assert model.calib.transfer_head.weight.grad.abs().sum() > 0
@@ -178,10 +182,11 @@ def test_retrieve_returns_valid_indices(tmp_path, topk):
     batch["mask"][:, 0] = True
     image_q, spec_q = model._encode_query(batch)
     w, scores, cand, top_local = model._retrieve(image_q, spec_q, batch)
-    assert scores.shape == cand.shape == (4, topk)
-    assert top_local.shape == (4, 5)
+    assert cand.shape == (4, topk)
+    assert scores.shape == (4, topk, N_CAT + N_CON)
+    assert top_local.shape == w.shape == (4, 5, N_CAT + N_CON)
     assert top_local.min() >= 0 and top_local.max() < topk
-    assert torch.allclose(w.sum(-1), torch.ones(4), atol=1e-5)
+    torch.testing.assert_close(w.sum(1), torch.ones(4, N_CAT + N_CON))
 
     # 在线粗排：屏蔽同 entity，且训练/验证一致
     assert model.index is not None
@@ -216,5 +221,27 @@ def test_retrieve_and_initial_rerank_use_alpha_weighted_similarity(tmp_path):
 
     # 初始网络修正量为零，每条查询只用自己的 50 个粗排分数做标准化。
     expected = (coarse - coarse.mean(dim=1, keepdim=True)) / coarse.std(dim=1, keepdim=True)
-    torch.testing.assert_close(scores, expected)
-    torch.testing.assert_close(cand.gather(1, top_local), expected_cand[:, :5])
+    torch.testing.assert_close(scores, expected.unsqueeze(-1).expand_as(scores))
+    torch.testing.assert_close(top_local, torch.arange(5).view(1, 5, 1).expand_as(top_local))
+
+
+def test_each_field_selects_and_aggregates_its_own_candidates(tmp_path, monkeypatch):
+    model = build_module(tmp_path, topk=10).eval()
+    batch = make_batch(b=1)
+    batch["mask"][:, [0, 1, N_CAT, N_CAT + 1]] = True
+    scores = torch.arange(10.).view(1, 10, 1).repeat(1, 1, N_CAT + N_CON)
+    scores[:, :, 1::2] = -scores[:, :, 1::2]
+    monkeypatch.setattr(model.reranker, "forward", lambda feats: scores)
+    weights, _, cand, idx = model._retrieve(*model._encode_query(batch), batch)
+    assert idx[0, :, 0].tolist() == [9, 8, 7, 6, 5]
+    assert idx[0, :, 1].tolist() == [0, 1, 2, 3, 4]
+    pred, probs, _ = model._impute(batch)
+    assert model.index is not None
+    # 初始校准保留连续原值，类别保留 99% 票数。
+    for j in range(2):
+        rows = cand[0, idx[0, :, j]]
+        anchors = model.index.con[rows, j]
+        torch.testing.assert_close(pred[0, j], weights[0, :, N_CAT + j] @ anchors)
+        votes = torch.nn.functional.one_hot(model.index.cat[rows, j], CARDS[j]).float()
+        calibrated = 0.99 * votes + 0.01 * (1 - votes) / (CARDS[j] - 1)
+        torch.testing.assert_close(probs[j][0], weights[0, :, j] @ calibrated)
